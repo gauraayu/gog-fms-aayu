@@ -12,7 +12,7 @@ interface Slip { _id: string; employeeId: string; month: string; netPay: number;
 interface Entry { employeeId: string; employee: { name: string; email: string; dept: string }; netPay: number | null; excluded: boolean; calc: unknown; status?: string }
 const READY = ["Finalized", "Disbursed"];
 interface Preview {
-  employeeId: string; month: string; employeeName: string; to: string; validRecipient: boolean; subject: string; html: string;
+  employeeId: string; month: string; employeeName: string; to: string; cc: string[]; validRecipient: boolean; subject: string; html: string;
   attachmentName: string; payslipId: string; version: number; netPay: number; alreadySent: boolean; sentAt: string | null;
 }
 interface ArchiveRow {
@@ -117,7 +117,7 @@ export default function PayslipsPage() {
     <Page wide>
       <PageHeader
         title="Payslip Management"
-        subtitle="Payslips are emailed ONLY when you click Send — never automatically. Preview first; emails go to the employee only (no CC)."
+        subtitle="Payslips are emailed ONLY when you click Send — never automatically. Preview first; emails go to the employee with a copy (CC) to admin@geeksofgurukul.com."
         actions={tab === "send" && <>
           <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="w-40" />
           {can("payslips.generate") && ready && <Button loading={busy === "gen"} onClick={() => generate()}><FilePlus2 size={12} /> Generate All Finalized ({readyCount})</Button>}
@@ -231,7 +231,10 @@ export default function PayslipsPage() {
             {!preview.validRecipient && <Notice kind="error">This employee has no valid registered email in OMS — it can’t be sent.</Notice>}
             {preview.alreadySent && <Notice kind="warn">Already sent on {ist(preview.sentAt)}. Resending needs a reason (audited).</Notice>}
             <div className="grid sm:grid-cols-2 gap-2 text-xs">
-              <div className="rounded-xl border border-zinc-800 px-3 py-2"><div className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">To</div><div className="text-white break-all">{preview.to || "—"}</div><div className="text-[10px] text-zinc-500">No CC</div></div>
+              <div className="rounded-xl border border-zinc-800 px-3 py-2"><div className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">To</div><div className="text-white break-all">{preview.to || "—"}</div>
+                <div className="mt-1.5 text-[9px] font-bold uppercase tracking-widest text-zinc-500">CC</div>
+                <div className="text-[11px] text-zinc-300 break-all">{preview.cc?.length ? preview.cc.join(", ") : "—"}</div>
+              </div>
               <div className="rounded-xl border border-zinc-800 px-3 py-2"><div className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Subject</div><div className="text-white">{preview.subject}</div></div>
             </div>
             <div className="text-[10px] text-zinc-500">Exactly what the employee will see in the email (the attached PDF has the same design).</div>
@@ -256,7 +259,7 @@ export default function PayslipsPage() {
         </>}
       >
         <div className="space-y-3">
-          <p className="text-xs text-zinc-400">Each employee gets their own payslip PDF at their OMS email (no CC). Use “Preview &amp; Send” on a row to see the exact email first.</p>
+          <p className="text-xs text-zinc-400">Each employee gets their own payslip PDF at their OMS email (CC: admin@geeksofgurukul.com). Use “Preview &amp; Send” on a row to see the exact email first.</p>
           {bulkAlready.length > 0 && <Notice kind="warn">{bulkAlready.length} selected employee(s) were already sent this month and will be skipped. Use “Preview / Resend” on their row to resend.</Notice>}
           <Table head={<tr><th className={th}>Employee</th><th className={th}>To</th><th className={th}>Net Pay</th></tr>}>
             {bulkNotSent.map((id) => {

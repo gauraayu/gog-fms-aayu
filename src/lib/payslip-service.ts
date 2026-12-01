@@ -92,6 +92,9 @@ export async function generatePayslipsForMonth(month: string, actor: Actor, empl
 }
 
 /** Exactly what will be emailed for one payslip (used by Preview and by Send). */
+/** Every payslip email is copied (CC) to this address. */
+export const PAYSLIP_CC = ["admin@geeksofgurukul.com"];
+
 export async function buildPayslipEmail(employeeId: string, month: string) {
   await connectDB();
   const st = await FmsPayrollEntry.findOne({ month, employeeId }).select("status").lean();
@@ -109,6 +112,8 @@ export async function buildPayslipEmail(employeeId: string, month: string) {
     employeeName: data.employee.name,
     to,
     validRecipient: isValidRecipient(to),
+    /** fixed copy of every payslip email */
+    cc: PAYSLIP_CC.filter((x) => x !== to.trim().toLowerCase()),
     subject: `Salary Slip — ${data.monthTitle} — ${data.employee.name}`,
     /** preview (logo inline as data URI) */
     html: payslipEmailBody(data, LOGO_DATA_URI),
@@ -130,7 +135,7 @@ export async function sendPayslipEmail(
   opts: { trigger: "MANUAL" | "SCHEDULED"; actor: Actor; resend?: boolean },
 ): Promise<{ status: string; error?: string }> {
   const mail = await buildPayslipEmail(employeeId, month);
-  const { slip, to, subject } = mail;
+  const { slip, to, subject, cc } = mail;
   const key = `payslip:${employeeId}:${month}`;
 
   // Atomic claim: only one sender can move the log into "Sending".
@@ -152,6 +157,7 @@ export async function sendPayslipEmail(
     const pdf = await getObjectBuffer(slip.s3Key);
     const { messageId } = await sendFmsMail({
       to,
+      cc,
       subject,
       html: mail.mailHtml,
       attachments: [
@@ -174,7 +180,7 @@ export async function sendPayslipEmail(
         $push: { attempts: attempt, sentHistory: { at: new Date(), s3Key: slip.s3Key, version: slip.version ?? 1, to, by: opts.actor?.employeeId ?? "SYSTEM" } },
       },
     );
-    await audit(opts.actor, opts.resend ? "payslip.email_resend" : "payslip.email", { entity: "payslip", entityId: `${employeeId}:${month}`, updatedValue: { to, trigger: opts.trigger, template: mail.data.template } });
+    await audit(opts.actor, opts.resend ? "payslip.email_resend" : "payslip.email", { entity: "payslip", entityId: `${employeeId}:${month}`, updatedValue: { to, cc, trigger: opts.trigger, template: mail.data.template } });
     return { status: "Sent" };
   } catch (err) {
     attempt.error = (err as Error).message;

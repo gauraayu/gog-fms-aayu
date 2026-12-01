@@ -12,7 +12,7 @@ export const GET = handle(async (req: Request) => {
   if (!MONTH_RE.test(month) || !employeeId) throw new HttpError(400, "month and employeeId are required");
   const m = await buildPayslipEmail(employeeId, month);
   return NextResponse.json({
-    employeeId, month, employeeName: m.employeeName, to: m.to, validRecipient: m.validRecipient,
+    employeeId, month, employeeName: m.employeeName, to: m.to, cc: m.cc, validRecipient: m.validRecipient,
     subject: m.subject, html: m.html, attachmentName: m.attachmentName,
     payslipId: String(m.slip._id), version: m.slip.version ?? 1, netPay: m.slip.netPay,
     alreadySent: m.alreadySent, sentAt: m.sentAt,

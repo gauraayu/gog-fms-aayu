@@ -3,7 +3,7 @@ import { HttpError } from "./auth";
 
 /**
  * FMS mail module — same nodemailer/SMTP config as OMS (handover §10),
- * own sender name, NO auto-CC (salary mails go only to the employee).
+ * own sender name. Payslip mails are copied (CC) to admin@geeksofgurukul.com (PAYSLIP_CC in payslip-service.ts).
  */
 let transport: Transporter | null = null;
 function t(): Transporter {
@@ -23,12 +23,14 @@ export const isValidRecipient = (email: string) =>
 
 export async function sendFmsMail(o: {
   to: string;
+  cc?: string[];
   subject: string;
   html: string;
   attachments?: { filename: string; content: Buffer; contentType?: string; cid?: string }[];
 }): Promise<{ messageId: string }> {
   if (!isValidRecipient(o.to)) throw new Error(`Invalid recipient ${o.to}`);
-  const info = await t().sendMail({ from: `"GoG FMS" <${process.env.SMTP_USER}>`, ...o });
+  const cc = [...new Set((o.cc ?? []).map((x) => x.trim().toLowerCase()).filter((x) => isValidRecipient(x) && x !== o.to.trim().toLowerCase()))];
+  const info = await t().sendMail({ from: `"GoG FMS" <${process.env.SMTP_USER}>`, ...o, cc: cc.length ? cc : undefined });
   return { messageId: String(info.messageId) };
 }
 
