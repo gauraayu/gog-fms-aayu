@@ -8,8 +8,11 @@ import { HttpError } from "./auth";
 /**
  * FMS storage: same AWS account/bucket as OMS but ONLY under FMS_S3_PREFIX (default "gog-fms/"),
  * private objects, SSE, server-side uploads, short-lived signed GET URLs after authorization.
- * Uses FMS-specific IAM credentials (never OMS keys).
+ * Credentials: FMS_AWS_ACCESS_KEY_ID / FMS_AWS_SECRET_ACCESS_KEY (preferred — FMS-only IAM user),
+ * otherwise the common AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
  */
+const accessKey = () => process.env.FMS_AWS_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID;
+const secretKey = () => process.env.FMS_AWS_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY;
 export const PREFIX = (process.env.FMS_S3_PREFIX || "gog-fms/").replace(/^\/+/, "").replace(/\/?$/, "/");
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const ALLOWED_TYPES: Record<string, string> = {
@@ -21,10 +24,10 @@ export const ALLOWED_TYPES: Record<string, string> = {
 let client: S3Client | null = null;
 function s3(): S3Client {
   if (client) return client;
-  const accessKeyId = process.env.FMS_AWS_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.FMS_AWS_SECRET_ACCESS_KEY;
+  const accessKeyId = accessKey();
+  const secretAccessKey = secretKey();
   if (!accessKeyId || !secretAccessKey || !process.env.AWS_BUCKET_NAME) {
-    throw new HttpError(503, "File storage is not configured (FMS_AWS_* / AWS_BUCKET_NAME)");
+    throw new HttpError(503, "File storage is not configured (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_BUCKET_NAME)");
   }
   client = new S3Client({ region: process.env.AWS_REGION || "ap-south-1", credentials: { accessKeyId, secretAccessKey } });
   return client;
@@ -32,12 +35,12 @@ function s3(): S3Client {
 const bucket = () => process.env.AWS_BUCKET_NAME as string;
 
 /**
- * LOCAL STORAGE FALLBACK — if AWS S3 is not configured (FMS_AWS_* / AWS_BUCKET_NAME missing),
+ * LOCAL STORAGE FALLBACK — if AWS S3 is not configured (no access key / secret / AWS_BUCKET_NAME),
  * files are saved on this computer under ./.fms-storage (override: FMS_LOCAL_STORAGE_DIR).
  * Active automatically outside production; in production only if FMS_LOCAL_STORAGE=true
  * (note: Vercel's disk is read-only/temporary, so use real S3 there).
  */
-const s3Configured = () => !!(process.env.FMS_AWS_ACCESS_KEY_ID && process.env.FMS_AWS_SECRET_ACCESS_KEY && process.env.AWS_BUCKET_NAME);
+const s3Configured = () => !!(accessKey() && secretKey() && process.env.AWS_BUCKET_NAME);
 export const useLocalStorage = () => !s3Configured() && (process.env.NODE_ENV !== "production" || process.env.FMS_LOCAL_STORAGE === "true");
 const localRoot = () => path.resolve(process.env.FMS_LOCAL_STORAGE_DIR || ".fms-storage");
 function localPath(key: string): string {
