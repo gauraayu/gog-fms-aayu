@@ -1,6 +1,6 @@
 import type { Types } from "mongoose";
 import { connectDB } from "./db";
-import { FmsEmailLog, FmsPayrollEntry, FmsPayrollRun, FmsPayslip, FmsTransaction, PAYROLL_STATUSES } from "@/models/fms";
+import { FmsPayrollEntry, FmsPayrollRun, FmsTransaction, PAYROLL_STATUSES } from "@/models/fms";
 import { listEmployees, getEmployee } from "./oms-read";
 import { computeForEmployees, type EmployeeMonthResult } from "./payroll-service";
 import { getPolicy } from "./settings";
@@ -21,6 +21,10 @@ type Actor = Pick<SessionUser, "employeeId" | "name" | "role" | "permissions">;
 export const OPEN_STATUSES = ["Draft", "Under Review"];
 const STAGE = (s?: string) => Math.max(0, PAYROLL_STATUSES.indexOf((s ?? "Draft") as (typeof PAYROLL_STATUSES)[number]));
 
+/** comparable statutory snapshot (without the per-field source) */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const stat = (s: any) => (s ? { pan: s.pan, uan: s.uan, pfAccountNo: s.pfAccountNo, esiNumber: s.esiNumber, pran: s.pran, taxRegime: s.taxRegime, bankName: s.bankName, bankAccount: s.bankAccount, ifsc: s.ifsc } : null);
+
 function entryDoc(runId: Types.ObjectId, month: string, r: EmployeeMonthResult) {
   return {
     runId,
@@ -35,6 +39,7 @@ function entryDoc(runId: Types.ObjectId, month: string, r: EmployeeMonthResult) 
     adjustmentsApplied: r.adjustmentsApplied,
     calc: r.calc,
     netPay: r.calc?.netPay ?? 0,
+    statutory: r.statutory,
     flags: r.flags,
     adjustmentsSuperseded: r.adjustmentsSuperseded,
     omsSync: null,
@@ -108,7 +113,7 @@ export async function syncRunWithOms(month: string, opts: { force?: boolean } = 
   }
 
   const policy = await getPolicy();
-  const existing = await FmsPayrollEntry.find({ runId: run._id }).select("employeeId excluded calc attendance netPay status").lean();
+  const existing = await FmsPayrollEntry.find({ runId: run._id }).select("employeeId excluded calc attendance netPay status statutory").lean();
   const byId = new Map(existing.map((e) => [e.employeeId, e]));
   const employees = await collectEmployees(month, existing, policy);
   const results = await computeForEmployees(employees, month, policy, "payroll");
@@ -122,7 +127,13 @@ export async function syncRunWithOms(month: string, opts: { force?: boolean } = 
     const after = snap(r.calc, r.attendance, r.calc?.netPay ?? 0);
     const status = prev?.status ?? "Draft";
     if (!prev || OPEN_STATUSES.includes(status)) {
-      if (sameSnap(before, after)) continue;
+      if (sameSnap(before, after)) {
+        // salary unchanged — still refresh PAN / UAN / bank etc. if they changed in OMS or FMS (open payroll only)
+        if (prev && JSON.stringify(stat(prev.statutory)) !== JSON.stringify(stat(r.statutory))) {
+          ops.push({ updateOne: { filter: { month, employeeId: r.employee.id }, update: { $set: { statutory: r.statutory } } } });
+        }
+        continue;
+      }
       applied.push({ employeeId: r.employee.id, name: r.employee.name, status, before, after });
       const doc = entryDoc(run._id, month, r);
       ops.push({
@@ -228,8 +239,6 @@ export const TRANSITIONS: Record<string, { from: string[]; to: string; perm: Per
   reopen: { from: ["Under Review"], to: "Draft", perm: "payroll.prepare", label: "Back to Draft" },
   approve: { from: ["Under Review"], to: "Approved", perm: "payroll.approve", label: "Approve" },
   reject: { from: ["Approved"], to: "Under Review", perm: "payroll.approve", label: "Send Back" },
-  // HR can pull an Approved / Finalized employee (NOT yet disbursed) back to Draft to correct it — a note is mandatory; the normal review → approve → finalize flow then repeats.
-  recall: { from: ["Approved", "Finalized"], to: "Draft", perm: "payroll.prepare", label: "Recall to Draft (edit)" },
   finalize: { from: ["Approved"], to: "Finalized", perm: "payroll.finalize", label: "Finalize" },
   disburse: { from: ["Finalized"], to: "Disbursed", perm: "payroll.disburse", label: "Disburse" },
 };
@@ -256,8 +265,7 @@ export async function transitionEntries(
   const single = Array.isArray(extra.employeeIds) && extra.employeeIds.length > 0;
   const ids = single ? extra.employeeIds!.map(String).slice(0, 1000) : null;
 
-  if (action === "recall" && !single) throw new HttpError(400, "Recall works one employee at a time — pick the employee");
-  if (["reject", "reopen", "recall"].includes(action) && !(extra.note && extra.note.trim().length >= 5)) {
+  if (["reject", "reopen"].includes(action) && !(extra.note && extra.note.trim().length >= 5)) {
     throw new HttpError(400, "A note is required");
   }
   if (action === "disburse") {
@@ -269,19 +277,8 @@ export async function transitionEntries(
     if (!policy.confirmed) throw new HttpError(409, "Payroll policy has not been confirmed in Settings yet");
     if (todayIST() < monthEnd(month)) throw new HttpError(409, "The payroll month has not ended yet");
   }
-  if (action === "approve" && run.computedBy === actor.employeeId && !["FOUNDER", "FMS_ADMIN"].includes(actor.role)) {
+  if (action === "approve" && run.computedBy === actor.employeeId && actor.role !== "FMS_ADMIN") {
     throw new HttpError(409, "Maker-checker: the person who calculated payroll cannot approve it");
-  }
-
-  if (action === "recall") {
-    // Safety: never recall money that was already paid, or a payslip the employee already received.
-    const rid = ids![0];
-    const [paid, sent] = await Promise.all([
-      FmsTransaction.findOne({ type: "SALARY_DISBURSEMENT", month, employeeId: rid }).select("_id").lean(),
-      FmsEmailLog.findOne({ key: `payslip:${rid}:${month}`, status: "Sent" }).select("_id").lean(),
-    ]);
-    if (paid) throw new HttpError(409, "Salary is already disbursed for this employee — it cannot be recalled");
-    if (sent) throw new HttpError(409, "The payslip was already emailed to this employee — it cannot be recalled");
   }
 
   // Re-check OMS first so nobody approves / finalizes numbers that changed since.
@@ -349,12 +346,7 @@ export async function transitionEntries(
     }
   }
 
-  if (action === "recall" && moved.length) {
-    // Old payslip (not emailed) no longer matches the numbers about to change — remove it; it is generated again after re-finalizing.
-    await FmsPayslip.deleteMany({ month, employeeId: { $in: moved.map((e) => e.employeeId) } });
-  }
   await refreshTotals(run._id);
-
   const scope = ids ? (ids.length === 1 ? `employee ${ids[0]}` : `${moved.length} selected employees`) : `all (${moved.length})`;
   await FmsPayrollRun.updateOne({ _id: run._id }, { $push: { history: { from: t.from[0], to: t.to, by: actor.employeeId, byRole: actor.role, at: new Date(), note: `${t.label} — ${scope}${extra.note ? ` · ${extra.note}` : ""}` } } });
   await audit(actor, `payroll.${action}`, {

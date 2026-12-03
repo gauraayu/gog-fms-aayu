@@ -4,6 +4,7 @@ import { renderSlipPdf, payslipEmailBody, amountInWords, slipMoney, dMonY, LOGO_
 import { putObject, buildKey, getObjectBuffer } from "./s3";
 import { sendFmsMail, isValidRecipient } from "./fms-mail";
 import { getEmployeePayslipDetails } from "./oms-read";
+import { readOmsStatutory, resolveStatutory, type Statutory } from "./statutory";
 import { audit } from "./audit";
 import { monthLabel } from "./dates";
 import { HttpError } from "./auth";
@@ -15,8 +16,8 @@ const PAYSLIP_READY = ["Finalized", "Disbursed"];
 
 /**
  * Build the exact data printed on the salary slip.
- * Design: "With EPF" when the employee has any EPF / PT / TDS / other deduction / college-paid amount,
- * otherwise "Without EPF".
+ * Template: "EPF" slip when EPF applies to the employee, otherwise the "TDS" slip.
+ * Statutory / bank details: FMS salary structure (Section D) first, then OMS; still empty → the slip prints "N/A".
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function buildSlipData(entry: any, month: string): Promise<SlipData> {
@@ -26,7 +27,10 @@ export async function buildSlipData(entry: any, month: string): Promise<SlipData
     getEmployeePayslipDetails(entry.employeeId),
     entry.structureId ? FmsSalaryStructure.findById(entry.structureId).lean() : null,
   ]);
-  const st = (structure?.statutory ?? {}) as { uan?: string; pfAccountNo?: string; esiNumber?: string; pran?: string; pan?: string; taxRegime?: string };
+  // Statutory + bank: the copy saved with this payroll entry (frozen once Approved / Finalized), so a later
+  // OMS change never alters a finalized slip. Older entries without a copy: FMS structure first, then OMS (live).
+  const st: Statutory = (entry.statutory as Statutory | undefined)
+    ?? resolveStatutory((structure?.statutory ?? {}) as Record<string, string>, (await readOmsStatutory([entry.employeeId])).get(entry.employeeId));
   const emp = entry.employee ?? {};
   const money = slipMoney(c);
   const [y, m] = month.split("-");
@@ -42,16 +46,19 @@ export async function buildSlipData(entry: any, month: string): Promise<SlipData
       department: oms?.department || emp.dept || "",
       location: oms?.location || emp.location || "",
       joiningDate: dMonY(oms?.joiningDate),
-      pan: (st.pan || oms?.pan || "").toUpperCase(),
-      uan: st.uan || "",
-      pfAccountNo: st.pfAccountNo || "",
-      esiNumber: st.esiNumber || "",
-      pran: st.pran || "",
+      // "" → printed as N/A
+      pan: st.pan,
+      uan: st.uan,
+      bankAccount: st.bankAccount,
+      pfAccountNo: st.pfAccountNo,
+      esiNumber: st.esiNumber,
+      pran: st.pran,
       taxRegime: st.taxRegime || "Regular",
     },
     days: { payable: c.payableDays, paidLeave: a.paidLeaveDays ?? 0 },
     earnings: money.earnings,
     deductions: money.deductions,
+    ...(money.tdsSlip ? { tdsSlip: money.tdsSlip } : {}),
     net: money.net,
     netWords: amountInWords(money.net),
     generatedAt: new Date().toISOString(),
@@ -92,8 +99,8 @@ export async function generatePayslipsForMonth(month: string, actor: Actor, empl
 }
 
 /** Exactly what will be emailed for one payslip (used by Preview and by Send). */
-/** Every payslip email is copied (CC) to this address. */
-export const PAYSLIP_CC = ["admin@geeksofgurukul.com"];
+/** Addresses copied (CC) on every payslip email. Empty = the email goes to the employee only. */
+export const PAYSLIP_CC: string[] = [];
 
 export async function buildPayslipEmail(employeeId: string, month: string) {
   await connectDB();
@@ -101,7 +108,7 @@ export async function buildPayslipEmail(employeeId: string, month: string) {
   if (!st || !PAYSLIP_READY.includes(st.status ?? "")) throw new HttpError(409, "This employee's payroll is not finalized");
   const slip = await FmsPayslip.findOne({ employeeId, month }).lean();
   if (!slip) throw new HttpError(404, "Payslip not generated yet");
-  if (!slip.data || (slip.data as { design?: number }).design !== SLIP_DESIGN) throw new HttpError(409, "This payslip was made with the old design — click Generate again to use the new salary slip design");
+  if (!slip.data || (slip.data as { design?: number }).design !== SLIP_DESIGN) throw new HttpError(409, "This payslip was made with an older slip design — click Generate again to use the new EPF / TDS salary slip");
   const entry = await FmsPayrollEntry.findOne({ month, employeeId }).select("employee").lean();
   const data = slip.data as SlipData;
   const to = String((entry?.employee as { email?: string } | undefined)?.email ?? "");
@@ -112,7 +119,7 @@ export async function buildPayslipEmail(employeeId: string, month: string) {
     employeeName: data.employee.name,
     to,
     validRecipient: isValidRecipient(to),
-    /** fixed copy of every payslip email */
+    /** copies (CC) of the payslip email — none */
     cc: PAYSLIP_CC.filter((x) => x !== to.trim().toLowerCase()),
     subject: `Salary Slip — ${data.monthTitle} — ${data.employee.name}`,
     /** preview (logo inline as data URI) */

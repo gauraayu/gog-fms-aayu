@@ -16,11 +16,11 @@ export function Page({ children, wide }: { children: ReactNode; wide?: boolean }
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
     <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-      <div>
+      <div className="min-w-0 flex-1">
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">{title}</h1>
         {subtitle && <p className="text-[11px] text-zinc-500 mt-0.5">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center sm:justify-end gap-2 sm:shrink-0 sm:max-w-[70%]">{actions}</div>}
     </div>
   );
 }
@@ -123,10 +123,12 @@ export function Select({ children, ...p }: SelectHTMLAttributes<HTMLSelectElemen
 export function Textarea(p: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea {...p} className={cn(inputCls, "h-auto min-h-[72px] py-2", p.className)} />;
 }
+/** Labels stay on ONE line (fixed height) so inputs side by side always line up; long text → hint. */
+export const fieldLabel = "block h-5 leading-5 truncate text-[10px] font-bold uppercase tracking-widest text-zinc-500";
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
-    <label className="block space-y-1">
-      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">{label}</span>
+    <label className="block space-y-1 min-w-0">
+      <span className={fieldLabel} title={label}>{label}</span>
       {children}
       {hint && <span className="block text-[10px] text-zinc-600">{hint}</span>}
     </label>

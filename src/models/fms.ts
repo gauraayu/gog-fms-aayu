@@ -146,12 +146,13 @@ const PayrollEntrySchema = new Schema(
     history: [{ _id: false, from: String, to: String, by: String, byRole: String, at: Date, note: String }],
     omsSync: Schema.Types.Mixed, // { at, before } when OMS changes updated this entry
     adjustmentsSuperseded: Schema.Types.Mixed, // FMS adjustments overridden by later OMS changes
+    statutory: Schema.Types.Mixed, // PAN / UAN / PF / ESI / PRAN / regime / bank at calculation time (frozen once Approved)
     disbursement: { status: { type: String, default: "Pending" }, transactionId: Schema.Types.ObjectId },
   },
   opts("fms_payroll_entries"),
 );
 PayrollEntrySchema.index({ month: 1, employeeId: 1 }, { unique: true });
-PayrollEntrySchema.plugin(encryptedFields, { model: "FmsPayrollEntry", paths: ["attendance", "adjustmentsApplied", "calc", "netPay", "omsSync", "adjustmentsSuperseded"] });
+PayrollEntrySchema.plugin(encryptedFields, { model: "FmsPayrollEntry", paths: ["attendance", "adjustmentsApplied", "calc", "netPay", "omsSync", "adjustmentsSuperseded", "statutory"] });
 export const FmsPayrollEntry = model("FmsPayrollEntry", PayrollEntrySchema);
 
 /* ── HR adjustments (original OMS data is never touched) ────────────── */
@@ -185,7 +186,7 @@ const PayslipSchema = new Schema(
     runId: Schema.Types.ObjectId,
     s3Key: { type: String, required: true },
     netPay: Schema.Types.Mixed, // ENCRYPTED
-    template: String, // EPF | NO_EPF
+    template: String, // EPF | TDS (older payslips: NO_EPF)
     data: Schema.Types.Mixed, // exact SlipData used for the PDF, preview and email
     generatedBy: String,
     version: { type: Number, default: 1 },

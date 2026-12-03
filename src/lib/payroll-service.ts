@@ -5,6 +5,7 @@ import { holidaysFor, loadMonthInputs, type OmsEmployeeView } from "./oms-read";
 import { FmsAdjustment, FmsSalaryStructure } from "@/models/fms";
 import { HttpError } from "./auth";
 import { getSalaryDefaults } from "./settings";
+import { readOmsStatutory, resolveStatutory, type Statutory } from "./statutory";
 import type { PayrollPolicy } from "./policy";
 import { monthEnd, todayIST } from "./dates";
 
@@ -17,6 +18,8 @@ export interface EmployeeMonthResult {
   adjustmentsSuperseded: { field: string; adjustedTo: number; omsAtEdit: number; omsNow: number; adjustmentId: unknown }[];
   structure: SalaryStructureLite | null;
   calc: SalaryCalc | null;
+  /** PAN / UAN / PF / ESI / PRAN / tax regime / bank — FMS structure first, then OMS (live). */
+  statutory: Statutory;
   flags: string[];
 }
 
@@ -71,7 +74,7 @@ export async function computeForEmployees(
 ): Promise<EmployeeMonthResult[]> {
   await connectDB();
   const ids = employees.map((e) => e.id);
-  const [inputs, adjMap, structMap, salaryDefaults] = await Promise.all([loadMonthInputs(ids, month), loadAdjustments(ids, month), loadStructures(ids), getSalaryDefaults()]);
+  const [inputs, adjMap, structMap, salaryDefaults, omsStatutory] = await Promise.all([loadMonthInputs(ids, month), loadAdjustments(ids, month), loadStructures(ids), getSalaryDefaults(), readOmsStatutory(ids)]);
   // OMS rule: current month → asOf = today (later days "Upcoming", projected payable); past month → final.
   void mode;
 
@@ -119,7 +122,8 @@ export async function computeForEmployees(
     if (!structure) flags.push("NO_SALARY_STRUCTURE");
     if (adjustmentsApplied.length) flags.push("HR_ADJUSTED");
     if (adjustmentsSuperseded.length) flags.push("OMS_UPDATED_AFTER_HR_ADJUSTMENT");
-    return { employee, attendance, adjustments, adjustmentsApplied, adjustmentsSuperseded, structure, calc, flags };
+    const statutory = resolveStatutory((structure as { statutory?: Record<string, string> } | null)?.statutory, omsStatutory.get(employee.id));
+    return { employee, attendance, adjustments, adjustmentsApplied, adjustmentsSuperseded, structure, calc, statutory, flags };
   });
 }
 

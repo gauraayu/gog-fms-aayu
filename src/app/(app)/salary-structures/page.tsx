@@ -101,7 +101,7 @@ const Tip = ({ text }: { text: string }) => <span title={text} className="inline
 const AutoBadge = () => <Badge tone="emerald"><span className="inline-flex items-center gap-1"><Sparkles size={9} />Auto-calculated</span></Badge>;
 const ManualBadge = () => <Badge tone="amber"><span className="inline-flex items-center gap-1"><PenLine size={9} />Manually overridden</span></Badge>;
 const Info2 = ({ label, value }: { label: string; value: React.ReactNode }) => (
-  <div><div className="text-[10px] uppercase tracking-wider text-zinc-500">{label}</div><div className="text-xs text-white font-semibold truncate">{value || <span className="text-zinc-600 font-normal">—</span>}</div></div>
+  <div className="min-w-0"><div className="text-[10px] uppercase tracking-wider text-zinc-500 truncate" title={label}>{label}</div><div className="text-xs text-white font-semibold truncate" title={typeof value === "string" ? value : undefined}>{value || <span className="text-zinc-600 font-normal">—</span>}</div></div>
 );
 const Line = ({ label, value, strong, minus, muted }: { label: string; value: number | null; strong?: boolean; minus?: boolean; muted?: boolean }) => (
   <div className={`flex justify-between gap-3 py-1 text-xs ${strong ? "font-bold text-white" : muted ? "text-zinc-500" : "text-zinc-300"}`}>
@@ -227,10 +227,12 @@ export default function SalaryStructuresPage() {
                   <Info2 label="Employee ID" value={form.employee.id} />
                   <Info2 label="Designation" value={form.employee.designation} />
                   <Info2 label="Department" value={form.employee.dept} />
-                  <Info2 label="Assigned college / location" value={form.employee.location} />
+                  <Info2 label="College / location" value={form.employee.location} />
                   <Info2 label="Employment status" value={form.employee.status} />
-                  <Info2 label="Current structure" value={form.existing ? `${inr(monthly(form.existing))} / month · from ${monthLabel(form.existing.effectiveFrom)}` : "Not configured"} />
-                  <Field label="Effective from (month & year)"><Input type="month" value={form.effectiveFrom} onChange={(e) => set("effectiveFrom", e.target.value)} /></Field>
+                  <div className="col-span-2"><Info2 label="Current structure" value={form.existing ? `${inr(monthly(form.existing))} / month · from ${monthLabel(form.existing.effectiveFrom)}` : "Not configured"} /></div>
+                </div>
+                <div className="mt-3 pt-3 border-t border-zinc-800 grid sm:grid-cols-2 gap-3">
+                  <Field label="Effective from (month)" hint="This version applies from this month onwards."><Input type="month" value={form.effectiveFrom} onChange={(e) => set("effectiveFrom", e.target.value)} /></Field>
                 </div>
                 {sameMonthExists && <p className="text-[10px] text-amber-400 mt-2">A version from {monthLabel(form.effectiveFrom)} already exists — saving replaces it (the old values stay in the audit history).</p>}
               </Section>
@@ -240,20 +242,20 @@ export default function SalaryStructuresPage() {
                 <div className="grid sm:grid-cols-2 gap-3">
                   <Field label="Annual package (gross) ₹"><Input type="number" min={0} step="1" value={form.annual} onChange={(e) => onAnnual(e.target.value)} placeholder="e.g. 360000" /></Field>
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Monthly salary (gross) ₹<Tip text="Annual ÷ 12. You can change it — then it is marked as manually overridden and is not recalculated when the annual package changes." /></span>
+                    <div className="flex items-center justify-between gap-2 h-5 mb-1">
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 truncate">Monthly salary ₹<Tip text="Gross monthly salary = annual ÷ 12. You can change it — then it is marked as manually overridden and is not recalculated when the annual package changes." /></span>
                       {form.override ? <ManualBadge /> : form.annual ? <AutoBadge /> : null}
                     </div>
                     <Input type="number" min={0} step="0.01" value={form.monthly} onChange={(e) => onMonthly(e.target.value)} />
                     {form.override && <button type="button" onClick={resetMonthly} className="mt-1 text-[10px] text-emerald-400 hover:underline inline-flex items-center gap-1"><RotateCcw size={10} />Reset to Auto-Calculated Salary</button>}
                   </div>
-                  <Field label="HRA ₹ / month (optional)"><Input type="number" min={0} step="0.01" value={form.hra} onChange={(e) => set("hra", e.target.value)} /></Field>
-                  <Field label="Other allowances ₹ / month (optional)"><Input type="number" min={0} step="0.01" value={form.other} onChange={(e) => set("other", e.target.value)} /></Field>
+                  <Field label="HRA ₹ / month"><Input type="number" min={0} step="0.01" value={form.hra} onChange={(e) => set("hra", e.target.value)} placeholder="Optional" /></Field>
+                  <Field label="Other allowances ₹ / month"><Input type="number" min={0} step="0.01" value={form.other} onChange={(e) => set("other", e.target.value)} placeholder="Optional" /></Field>
                 </div>
                 <p className="text-[10px] text-zinc-500 mt-2">Basic = monthly salary − HRA − allowances = <span className="text-zinc-300 tabular-nums">{formatINR(Math.max(0, res.basic))}</span>. Annual package is gross salary — employer EPF is recorded separately and never added to take-home.</p>
                 <div className="grid sm:grid-cols-2 gap-3 mt-3 pt-3 border-t border-zinc-800">
                   <Field label="Assigned college (from OMS)"><Input value={form.employee.location || "—"} disabled /></Field>
-                  <Field label="Salary to be paid by college ₹ / month (optional)" hint="Shown as “Salary to be Paid by College (CS)” and deducted from what GOG pays, as on the salary slip. Leave empty if not applicable.">
+                  <Field label="Paid by college (CS) ₹ / month" hint="Optional. Shown as “Salary to be Paid by College (CS)” and deducted from what GOG pays, as on the salary slip. Leave empty if not applicable.">
                     <Input type="number" min={0} step="0.01" value={form.college} onChange={(e) => set("college", e.target.value)} placeholder="Not configured" />
                   </Field>
                 </div>
@@ -268,8 +270,8 @@ export default function SalaryStructuresPage() {
                   </Field>
                   {form.epfApplicable && (
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Employee EPF mode</span>
+                      <div className="flex items-center justify-between gap-2 h-5 mb-1">
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 truncate">Employee EPF mode</span>
                         {form.epfSetting === "AUTO" ? <AutoBadge /> : <ManualBadge />}
                       </div>
                       <Select value={form.epfSetting} onChange={(e) => set("epfSetting", e.target.value as EpfSetting)}>
@@ -293,25 +295,25 @@ export default function SalaryStructuresPage() {
                 )}
                 <div className="grid sm:grid-cols-2 gap-3 mt-3 pt-3 border-t border-zinc-800">
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Professional Tax<Tip text="Separate from EPF. Default amount is a company setting — confirm the state PT slab for each employee." /></span>
+                    <div className="flex items-center justify-between gap-2 h-5 mb-1">
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 truncate">Professional Tax<Tip text="Separate from EPF. Default amount is a company setting — confirm the state PT slab for each employee." /></span>
                       {form.ptSetting === "AUTO" ? <AutoBadge /> : form.ptSetting === "FIXED" ? <ManualBadge /> : null}
                     </div>
                     <div className="flex gap-2">
-                      <Select value={form.ptSetting} onChange={(e) => set("ptSetting", e.target.value as PtSetting)} className="w-44">
+                      <Select value={form.ptSetting} onChange={(e) => set("ptSetting", e.target.value as PtSetting)} className="flex-1 min-w-0">
                         <option value="AUTO">Default ({formatINR(defaults.ptDefault, { decimals: false })})</option><option value="FIXED">Custom amount</option><option value="NONE">Not applicable</option>
                       </Select>
-                      {form.ptSetting === "FIXED" && <Input type="number" min={0} step="0.01" value={form.ptAmount} onChange={(e) => set("ptAmount", e.target.value)} placeholder="₹ / month" />}
+                      {form.ptSetting === "FIXED" && <Input type="number" min={0} step="0.01" value={form.ptAmount} onChange={(e) => set("ptAmount", e.target.value)} placeholder="₹ / month" className="w-32 shrink-0" />}
                     </div>
                   </div>
                   <Field label="TDS">
                     <div className="flex gap-2">
-                      <Select value={form.tdsMode} onChange={(e) => set("tdsMode", e.target.value as Form["tdsMode"])} className="w-44">
+                      <Select value={form.tdsMode} onChange={(e) => set("tdsMode", e.target.value as Form["tdsMode"])} className="flex-1 min-w-0">
                         <option value="AUTO">Auto (company rule)</option>
                         <option value="NONE">None</option><option value="FIXED">Fixed ₹</option><option value="PERCENT_OF_EARNED_BASIC">% of basic</option><option value="PERCENT_OF_EARNED_GROSS">% of salary</option>
                       </Select>
-                      {form.tdsMode === "FIXED" && <Input type="number" min={0} step="0.01" value={form.tdsAmount} onChange={(e) => set("tdsAmount", e.target.value)} placeholder="₹ / month" />}
-                      {form.tdsMode.startsWith("PERCENT") && <Input type="number" min={0} max={100} step="0.01" value={form.tdsPercent} onChange={(e) => set("tdsPercent", e.target.value)} placeholder="%" />}
+                      {form.tdsMode === "FIXED" && <Input type="number" min={0} step="0.01" value={form.tdsAmount} onChange={(e) => set("tdsAmount", e.target.value)} placeholder="₹ / month" className="w-32 shrink-0" />}
+                      {form.tdsMode.startsWith("PERCENT") && <Input type="number" min={0} max={100} step="0.01" value={form.tdsPercent} onChange={(e) => set("tdsPercent", e.target.value)} placeholder="%" className="w-24 shrink-0" />}
                     </div>
                   </Field>
                   {form.tdsMode === "AUTO" && (
@@ -319,7 +321,7 @@ export default function SalaryStructuresPage() {
                       TDS auto: {form.epfApplicable && form.epfSetting !== "NONE" ? <span className="text-amber-400">not applied — EPF is applicable for this employee.</span> : <>each month, adjusted payable salary ≤ {formatINR(defaults.tdsThreshold, { decimals: false })} → ₹0, above → {defaults.tdsPercent}%.</>}
                     </p>
                   )}
-                  <Field label="Other applicable deductions ₹ / month"><Input type="number" min={0} step="0.01" value={form.otherDeductions} onChange={(e) => set("otherDeductions", e.target.value)} /></Field>
+                  <Field label="Other deductions ₹ / month"><Input type="number" min={0} step="0.01" value={form.otherDeductions} onChange={(e) => set("otherDeductions", e.target.value)} /></Field>
                 </div>
               </Section>
 
@@ -339,7 +341,7 @@ export default function SalaryStructuresPage() {
                 </div>
                 {stErrors.length > 0 && <div className="mt-2"><Notice kind="error">{stErrors.join(" · ")}</Notice></div>}
                 <div className="grid sm:grid-cols-3 gap-3 mt-3 pt-3 border-t border-zinc-800">
-                  <Field label="Employer EPF contribution" hint="Company cost — NOT deducted from the employee.">
+                  <Field label="Employer EPF" hint="Company cost — NOT deducted from the employee.">
                     <Select value={form.erMode} onChange={(e) => set("erMode", e.target.value as Form["erMode"])}><option value="NONE">Not recorded</option><option value="FIXED">Fixed ₹</option><option value="PERCENT">Percentage</option></Select>
                   </Field>
                   {form.erMode === "FIXED" && <Field label="Employer EPF ₹ / month"><Input type="number" min={0} step="0.01" value={form.erAmount} onChange={(e) => set("erAmount", e.target.value)} /></Field>}

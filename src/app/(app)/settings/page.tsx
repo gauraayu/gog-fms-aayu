@@ -63,7 +63,7 @@ export default function SettingsPage() {
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-4">
             <Field label="Payroll divisor"><Select value={p.divisorMode} onChange={(e) => upd("divisorMode", e.target.value as PayrollPolicy["divisorMode"])}><option value="CALENDAR_DAYS">Calendar days in month</option><option value="FIXED">Fixed number of days</option></Select></Field>
             {p.divisorMode === "FIXED" && <Field label="Fixed divisor"><Input type="number" min={1} max={31} value={p.fixedDivisor} onChange={(e) => upd("fixedDivisor", Number(e.target.value))} /></Field>}
-            <Field label="Also deduct OMS employees.fines (OMS itself does not)"><Select value={String(p.includeOmsFines)} onChange={(e) => upd("includeOmsFines", e.target.value === "true")}><option value="true">Yes</option><option value="false">No</option></Select></Field>
+            <Field label="Deduct OMS fines too" hint="OMS itself does not deduct employees.fines."><Select value={String(p.includeOmsFines)} onChange={(e) => upd("includeOmsFines", e.target.value === "true")}><option value="true">Yes</option><option value="false">No</option></Select></Field>
             <Field label="OMS fine amount unit"><Select value={p.omsFineUnit} onChange={(e) => upd("omsFineUnit", e.target.value as never)}><option value="RUPEES">Rupees</option><option value="PAISE">Paise</option></Select></Field>
             <Field label="Net pay rounding"><Select value={p.rounding} onChange={(e) => upd("rounding", e.target.value as never)}><option value="NEAREST_RUPEE">Nearest rupee</option><option value="PAISE">Exact (paise)</option></Select></Field>
             <Field label="Active OMS statuses (comma)"><Input value={p.activeStatuses.join(",")} onChange={(e) => upd("activeStatuses", e.target.value.split(",").map((x) => x.trim()).filter(Boolean))} /></Field>
@@ -79,14 +79,14 @@ export default function SettingsPage() {
           <Notice kind="warn">EPF “Auto” and TDS “Auto” are decided EVERY payroll month on the employee's adjusted payable salary (after attendance, LOP and penalties), using these numbers. PT “Default” pre-fills new structures. HR can switch any employee to a manual amount. Open (Draft / Under Review) payroll uses new numbers on the next recalculation; Approved / Finalized payroll never changes. Confirm EPF applicability, ceilings and the state PT slab with Accounts before production payroll.</Notice>
           {sd && (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-4">
-              <Field label="EPF threshold — adjusted payable ₹ (this or more → fixed)"><Input type="number" min={0} value={sd.epfThreshold} onChange={(e) => setSd({ ...sd, epfThreshold: e.target.value })} /></Field>
-              <Field label="EPF at / above threshold — fixed ₹ / month"><Input type="number" min={0} value={sd.epfAboveFixed} onChange={(e) => setSd({ ...sd, epfAboveFixed: e.target.value })} /></Field>
-              <Field label="EPF below threshold — % of adjusted payable"><Input type="number" min={0} max={100} step="0.01" value={sd.epfBelowPercent} onChange={(e) => setSd({ ...sd, epfBelowPercent: e.target.value })} /></Field>
+              <Field label="EPF threshold ₹" hint="Adjusted payable this much or more → fixed EPF."><Input type="number" min={0} value={sd.epfThreshold} onChange={(e) => setSd({ ...sd, epfThreshold: e.target.value })} /></Field>
+              <Field label="EPF fixed ₹ / month" hint="At or above the threshold."><Input type="number" min={0} value={sd.epfAboveFixed} onChange={(e) => setSd({ ...sd, epfAboveFixed: e.target.value })} /></Field>
+              <Field label="EPF % below threshold" hint="% of the adjusted payable salary."><Input type="number" min={0} max={100} step="0.01" value={sd.epfBelowPercent} onChange={(e) => setSd({ ...sd, epfBelowPercent: e.target.value })} /></Field>
               <Field label="EPF % is of"><Select value={sd.epfPercentBase} onChange={(e) => setSd({ ...sd, epfPercentBase: e.target.value })}><option value="GROSS">Monthly salary (gross)</option><option value="BASIC">Basic</option></Select></Field>
-              <Field label="Default Professional Tax ₹ / month"><Input type="number" min={0} value={sd.ptDefault} onChange={(e) => setSd({ ...sd, ptDefault: e.target.value })} /></Field>
-              <Field label="TDS auto (no EPF) — up to ₹ → no TDS"><Input type="number" min={0} value={sd.tdsThreshold} onChange={(e) => setSd({ ...sd, tdsThreshold: e.target.value })} /></Field>
-              <Field label="TDS auto (no EPF) — above that, %"><Input type="number" min={0} max={100} step="0.01" value={sd.tdsPercent} onChange={(e) => setSd({ ...sd, tdsPercent: e.target.value })} /></Field>
-              <Field label="Company PF code (pre-fills PF account numbers)" hint="State + office + establishment code (+ extension), e.g. RJJPR0012345000. HR then only adds each employee's member number.">
+              <Field label="Default PT ₹ / month"><Input type="number" min={0} value={sd.ptDefault} onChange={(e) => setSd({ ...sd, ptDefault: e.target.value })} /></Field>
+              <Field label="TDS-free limit ₹" hint="Employees without EPF: up to this → no TDS."><Input type="number" min={0} value={sd.tdsThreshold} onChange={(e) => setSd({ ...sd, tdsThreshold: e.target.value })} /></Field>
+              <Field label="TDS %" hint="Employees without EPF, above the limit."><Input type="number" min={0} max={100} step="0.01" value={sd.tdsPercent} onChange={(e) => setSd({ ...sd, tdsPercent: e.target.value })} /></Field>
+              <Field label="Company PF code" hint="Pre-fills PF account numbers. State + office + establishment code (+ extension), e.g. RJJPR0012345000. HR then only adds each employee's member number.">
                 <Input value={sd.pfEstablishmentCode} placeholder="RJJPR0012345000" onChange={(e) => setSd({ ...sd, pfEstablishmentCode: e.target.value.toUpperCase().replace(/[\s/-]/g, "").slice(0, 22) })} />
               </Field>
             </div>

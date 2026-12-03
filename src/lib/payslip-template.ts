@@ -1,25 +1,25 @@
 /**
- * GOG salary slip — exact replica of "GoG_Salary_Slip.xlsx" (24/11/2026):
- *   sheet "GoG EPF Salary Slip"            → template "EPF"
- *   sheet "GoG without EPF Salary Slip"    → template "NO_EPF"
+ * GOG salary slip — replica of "GoG_Salary_Slip.xlsx" (03/12/2026):
+ *   sheet "GoG EPF Salary Slip"   → template "EPF"  (employees with EPF)
+ *   sheet "GoG TDS salary slip"   → template "TDS"  (employees without EPF)
  *
- * Geometry is taken 1:1 from the workbook: column widths (Excel width × 7 px → pt), row heights (pt),
- * merged cells, Arial 12 / 14 pt, green section fill #B6D7A8, thin black borders, logo position
- * (new logo in A1:A4, fitted and centred), and the print setup
- * (A4 landscape, fit to one page, centred horizontally, margins L 0.37" · T 0.21" · B 0.25").
+ * Geometry is taken from the workbook: column widths (Excel width × 7 px → pt), row heights (pt),
+ * merged cells, Arial 12 / 14 pt, green section fill #B6D7A8, thin black borders, logo top-left,
+ * A4 landscape, fit to one page.
  *
  * ONE layout drives BOTH renderers, so the slip looks the same everywhere:
  *   - renderSlipPdf()  → PDF attachment / "View PDF"
  *   - renderSlipHtml() → email body and in-app preview
+ * Empty statutory / bank details print "N/A".
  */
 import { jsPDF } from "jspdf";
 import { LOGO_JPEG, SANS_BOLD, SANS_ITALIC, SANS_REGULAR } from "./payslip-assets";
 
 /* ───────────────────────── data ───────────────────────── */
 
-export type SlipTemplate = "EPF" | "NO_EPF";
-/** Version of the slip design stored with every generated payslip. */
-export const SLIP_DESIGN = 2;
+export type SlipTemplate = "EPF" | "TDS";
+/** Version of the slip design stored with every generated payslip (older payslips must be generated again). */
+export const SLIP_DESIGN = 3;
 
 export interface SlipData {
   design: number; // SLIP_DESIGN
@@ -28,61 +28,73 @@ export interface SlipData {
   monthTitle: string; // OCTOBER 2026
   employee: {
     name: string; id: string; designation: string; department: string; location: string; joiningDate: string; // 10-Jan-2025
-    pan: string; uan: string; pfAccountNo: string; esiNumber: string; pran: string; taxRegime: string;
+    /** "" = not available → printed as N/A */
+    pan: string; uan: string; bankAccount: string; pfAccountNo: string; esiNumber: string; pran: string; taxRegime: string;
   };
   days: { payable: number; paidLeave: number };
-  /** EPF slip: full monthly amounts. Without-EPF slip: amounts after unpaid leave (there is no unpaid-leave line). */
+  /** EPF slip: full monthly amounts */
   earnings: { basic: number; hra: number; other: number; additional: number; gross: number }; // paise
   /** ot = other deductions + TDS (the EPF design has no separate TDS line) */
   deductions: { epf: number; pt: number; ot: number; cs: number; unpaid: number; penalty: number; total: number }; // paise
+  /** TDS slip lines (paise). cs = null → "N/A" (no college share configured). */
+  tdsSlip?: {
+    gross: number; lopPenalty: number; cs: number | null; total: number;
+    tds: number; tdsLabel: string; extras: { label: string; amount: number }[];
+  };
   net: number; // paise
   netWords: string;
   generatedAt: string;
 }
 
 /**
- * Money printed on the slip, from the payroll calculation (paise). The printed numbers always add up:
- *   EPF slip:      Gross (full) − (EPF + PT + OT + CS + Unpaid + Penalty) = Net   (rounding goes into "Unpaid")
- *   Without EPF:   Basic + HRA + Other + Additional (after unpaid leave) − Penalty = Net (rounding goes into Basic)
- * "EPF" design when any EPF / PT / TDS / other deduction / college amount exists, else "Without EPF".
+ * Money printed on the slip, from the payroll calculation (paise). The printed numbers always add up.
+ *   EPF slip:  Gross (full) − (EPF + PT + OT + CS + Unpaid + Penalty) = Net   (rounding goes into "Unpaid")
+ *   TDS slip:  Gross − (LOP + Penalties) − CS = Total Salary;  Total − TDS (− PT − Other) = Net
+ * Template: "EPF" when EPF applies to the employee (or any EPF was deducted), otherwise "TDS".
  */
 export function slipMoney(c: {
   grossEarnings: number; netPay: number;
   fullMonthly: { basic: number; hra: number; otherAllowances: number };
   earnings: { otherEarnings: number };
   deductions: { epf: number; pt: number; tds: number; other: number; college?: number; lop?: number; penalties?: number };
-}) {
+  epfApplicable?: boolean; adjustedPayable?: number; tdsMode?: string;
+  college?: { configured: number; payable: number };
+}): { template: SlipTemplate; earnings: SlipData["earnings"]; deductions: SlipData["deductions"]; net: number; tdsSlip?: SlipData["tdsSlip"] } {
   const d = c.deductions;
   const cs = d.college ?? 0;
   const ot = d.other + d.tds;
   const penalty = Math.max(0, d.penalties ?? 0);
-  const template: SlipTemplate = d.epf + d.pt + ot + cs > 0 ? "EPF" : "NO_EPF";
+  const template: SlipTemplate = c.epfApplicable === true || d.epf > 0 ? "EPF" : "TDS";
   const f = c.fullMonthly;
   const additional = c.earnings.otherEarnings;
-  if (template === "EPF") {
-    let total = c.grossEarnings - c.netPay;
-    let unpaid = total - (d.epf + d.pt + ot + cs + penalty);
-    let add = additional, gross = c.grossEarnings;
-    if (unpaid < 0) { add -= unpaid; gross -= unpaid; total -= unpaid; unpaid = 0; } // net rounded up → shown as an adjustment
-    return {
-      template,
-      earnings: { basic: f.basic, hra: f.hra, other: f.otherAllowances, additional: add, gross },
-      deductions: { epf: d.epf, pt: d.pt, ot, cs, unpaid, penalty, total },
-      net: c.netPay,
-    };
-  }
-  // Without EPF: no unpaid-leave line → show the earned (prorated) components.
-  const gross = c.netPay + penalty;
-  const fullComp = f.basic + f.hra + f.otherAllowances;
-  const compTotal = gross - additional;
-  const k = fullComp > 0 ? compTotal / fullComp : 0;
-  const hra = Math.round(f.hra * k), other = Math.round(f.otherAllowances * k);
-  const basic = compTotal - hra - other;
-  return {
+
+  let total = c.grossEarnings - c.netPay;
+  let unpaid = total - (d.epf + d.pt + ot + cs + penalty);
+  let add = additional, gross = c.grossEarnings;
+  if (unpaid < 0) { add -= unpaid; gross -= unpaid; total -= unpaid; unpaid = 0; } // net rounded up → shown as an adjustment
+  const base = {
     template,
-    earnings: { basic, hra, other, additional, gross },
-    deductions: { epf: 0, pt: 0, ot: 0, cs: 0, unpaid: 0, penalty, total: penalty },
+    earnings: { basic: f.basic, hra: f.hra, other: f.otherAllowances, additional: add, gross },
+    deductions: { epf: d.epf, pt: d.pt, ot, cs, unpaid, penalty, total },
     net: c.netPay,
+  };
+  if (template === "EPF") return base;
+
+  // TDS slip
+  const extras = [
+    ...(d.pt ? [{ label: "Professional Tax (PT)", amount: d.pt }] : []),
+    ...(d.other ? [{ label: "Other Deductions", amount: d.other }] : []),
+  ];
+  const hasCollege = (c.college?.configured ?? cs) > 0;
+  const totalSalary = c.netPay + d.tds + d.pt + d.other;
+  let tGross = c.grossEarnings;
+  let lopPenalty = tGross - cs - totalSalary;
+  if (lopPenalty < 0) { tGross -= lopPenalty; lopPenalty = 0; }
+  const auto = c.tdsMode === "AUTO" && (c.adjustedPayable ?? 0) > 0 && d.tds > 0;
+  const pct = auto ? Math.round((d.tds * 10000) / c.adjustedPayable!) / 100 : 0;
+  return {
+    ...base,
+    tdsSlip: { gross: tGross, lopPenalty, cs: hasCollege ? cs : null, total: totalSalary, tds: d.tds, tdsLabel: pct ? `TDS @${pct}%` : "TDS", extras },
   };
 }
 
@@ -143,6 +155,8 @@ export function dMonY(ymd?: string): string {
 const days = (n: number) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
 /** HRA / Other Allowances / Additional Earnings: "N/A" when there is none (as in the workbook) */
 const amtOrNA = (paise: number) => (paise ? slipRupees(paise) : "N/A");
+/** statutory / bank details: "N/A" when not filled in OMS or FMS */
+const na = (v?: string) => (v && v.trim() ? v.trim() : "N/A");
 
 /* ───────────────────────── layout (workbook geometry) ───────────────────────── */
 
@@ -158,25 +172,35 @@ interface Cell {
   border?: { t?: boolean; b?: boolean; l?: boolean; r?: boolean }; // default: all four
   logo?: boolean;
 }
-interface Layout { cols: number[]; rows: number[]; cells: Cell[] }
+interface Layout { cols: number[]; rows: number[]; cells: Cell[]; logo: { x: number; y: number; w: number; h: number } }
 
 const GREEN = "#b6d7a8";
 const PX = 0.75; // 1 px = 0.75 pt
-/** A–F widths from the workbook (Excel width × 7 px) in points */
-const COLS = [37.43, 13.0, 16.0, 36.14, 17.0, 16.0].map((w) => Math.round(w * 7) * PX);
-/** Logo (GoG_Salary_Slip_1.xlsx, new Geeks of Gurukul logo, white margins trimmed):
- *  fitted inside the A1:A4 box (196.5 × 87 pt) with 6 pt side padding, centred vertically. */
+const colsPt = (excelWidths: number[]) => excelWidths.map((w) => Math.round(w * 7) * PX);
+/** EPF sheet A–F, TDS sheet A–D (Excel widths) in points */
+const EPF_COLS = colsPt([37.43, 13.0, 16.0, 36.14, 17.0, 16.0]);
+const TDS_COLS = colsPt([28.0, 42.86, 51.14, 19.14]);
+/** Geeks of Gurukul logo (white margins trimmed), fitted in the logo box with 6 pt side padding, centred vertically. */
 const LOGO_RATIO = 900 / 282; // trimmed image width / height
-const LOGO = (() => { const w = 184.5, h = Math.round((w / LOGO_RATIO) * 100) / 100; return { x: 6, y: Math.round(((87 - h) / 2) * 100) / 100, w, h }; })();
+const fitLogo = (boxW: number, boxH: number) => {
+  const w = Math.round((boxW - 12) * 100) / 100, h = Math.round((w / LOGO_RATIO) * 100) / 100;
+  return { x: 6, y: Math.round(((boxH - h) / 2) * 100) / 100, w, h };
+};
+const FOOTER = "This is a computer-generated salary slip based on approved payroll and statutory deduction records.";
 
-function buildLayout(d: SlipData): Layout {
-  const e = d.employee;
-  const epf = d.template === "EPF";
+function grid() {
   const rows: number[] = [];
   const cells: Cell[] = [];
-  const S = 12;
   let r = 0;
   const row = (h: number) => { rows.push(h); return r++; };
+  return { rows, cells, row };
+}
+
+/** sheet "GoG EPF Salary Slip" (A1:F27) */
+function epfLayout(d: SlipData): Layout {
+  const e = d.employee;
+  const { rows, cells, row } = grid();
+  const S = 12;
 
   // ── header: logo (A1:A4) + company block (B1:F4, no inner lines)
   const r1 = row(37.5), r2 = row(16.5), r3 = row(16.5), r4 = row(16.5);
@@ -185,19 +209,17 @@ function buildLayout(d: SlipData): Layout {
   cells.push({ r: r2, c: 1, cs: 5, text: COMPANY.address2, size: S, bold: true, align: "center", valign: "bottom", border: { l: true, r: true } });
   cells.push({ r: r3, c: 1, cs: 5, text: COMPANY.cin, size: S, bold: true, align: "center", valign: "bottom", border: { l: true, r: true } });
   cells.push({ r: r4, c: 1, cs: 5, text: COMPANY.email, size: S, bold: true, align: "center", valign: "bottom", border: { l: true, r: true, b: true } });
-
-  // ── title
   cells.push({ r: row(30.0), c: 0, cs: 6, text: `SALARY SLIP FOR THE MONTH OF ${d.monthTitle}`, size: S, bold: true, align: "center" });
 
-  const section = (text: string, h: number) => cells.push({ r: row(h), c: 0, cs: 6, text, size: S, bold: true, bg: GREEN });
-  const info = (h: number, l1: string, v1: string, l2: string, v2: string, boldVal = true) => {
-    const rr = row(h);
-    cells.push({ r: rr, c: 0, text: l1, size: S });
-    cells.push({ r: rr, c: 1, cs: 2, text: v1, size: S, bold: boldVal });
+  const section = (text: string, h = 21.75) => cells.push({ r: row(h), c: 0, cs: 6, text, size: S, bold: true, bg: GREEN });
+  const info = (l1: string, v1: string, l2: string, v2: string, opts: { boldVal?: boolean; l1Align?: Align } = {}) => {
+    const rr = row(21.0), b = opts.boldVal ?? true;
+    cells.push({ r: rr, c: 0, text: l1, size: S, align: opts.l1Align });
+    cells.push({ r: rr, c: 1, cs: 2, text: v1, size: S, bold: b, align: "center" });
     cells.push({ r: rr, c: 3, text: l2, size: S });
-    cells.push({ r: rr, c: 4, cs: 2, text: v2, size: S, bold: boldVal });
+    cells.push({ r: rr, c: 4, cs: 2, text: v2, size: S, bold: b, align: "center" });
   };
-  /** body table row: label | amount (B:C) | label | amount (E:F); null = empty merged D:F */
+  /** label | amount (B:C) | label | amount (E:F); null = empty merged D:F */
   const money = (h: number, l1: string, v1: string, l2: string | null, v2 = "", bold = false, bg?: string) => {
     const rr = row(h);
     cells.push({ r: rr, c: 0, text: l1, size: S, bold, bg, align: "center" });
@@ -209,48 +231,104 @@ function buildLayout(d: SlipData): Layout {
     }
   };
 
-  section("EMPLOYEE DETAILS", 21.75);
-  info(21.0, "Employee Name", e.name, "Employee ID", e.id);
-  info(21.0, "Designation", e.designation, "Function / Department", e.department);
-  info(21.0, "Work Location", e.location, "Date of Joining", e.joiningDate);
+  section("EMPLOYEE DETAILS");
+  info("Employee Name", e.name, "Employee ID", e.id);
+  info("Designation", na(e.designation), "Function / Department", na(e.department));
+  info("Work Location", na(e.location), "Date of Joining", na(e.joiningDate));
+  section("STATUTORY / PAYROLL DETAILS");
+  info("Universal Account Number (UAN)", na(e.uan), "Account No.", na(e.bankAccount));
+  info("Income Tax Number (PAN)", na(e.pan), "ESI Number", na(e.esiNumber));
+  info("PR Account Number (PRAN)", na(e.pran), "Tax Regime", e.taxRegime || "Regular");
+  section("ATTENDANCE SUMMARY");
+  info("Payable Days", days(d.days.payable), "Paid Leave Days", days(d.days.paidLeave), { boldVal: false, l1Align: "center" });
 
   const E = d.earnings, D = d.deductions;
-  if (epf) {
-    section("STATUTORY / PAYROLL DETAILS", 21.75);
-    info(21.0, "Universal Account Number (UAN)", e.uan, "PF Account No.", e.pfAccountNo);
-    info(21.0, "Income Tax Number (PAN)", e.pan, "ESI Number", e.esiNumber);
-    info(21.0, "PR Account Number (PRAN)", e.pran, "Tax Regime", e.taxRegime || "Regular");
-    section("ATTENDANCE SUMMARY", 21.75);
-    info(21.0, "Payable Days", days(d.days.payable), "Paid Leave Days", days(d.days.paidLeave), false);
-    money(21.75, "DEDUCTIONS", "AMOUNT (₹)", "EARNINGS", "AMOUNT (₹)", true, GREEN);
-    money(21.0, "Employee Provident Fund (EPF)", slipRupees(D.epf), "Basic Salary", slipRupees(E.basic));
-    money(21.0, "Professional Tax (PT)", slipRupees(D.pt), "House Rent Allowance (HRA)", amtOrNA(E.hra));
-    money(21.0, "Other Deduction (OT)", slipRupees(D.ot), "Other Allowances", amtOrNA(E.other));
-    money(21.0, "Salary to be Paid by College (CS)", slipRupees(D.cs), "Additional Earnings / Adjustments", amtOrNA(E.additional));
-    money(21.0, "Unpaid Leave / Salary Deduction", slipRupees(D.unpaid), null);
-    money(21.0, "Penalty", slipRupees(D.penalty), null);
-    money(24.0, "TOTAL DEDUCTIONS", slipRupees(D.total), "GROSS EARNINGS", slipRupees(E.gross), true, GREEN);
-  } else {
-    section("ATTENDANCE SUMMARY", 21.75);
-    info(21.0, "Payable Days", days(d.days.payable), "Paid Leave Days", days(d.days.paidLeave), false);
-    section("SALARY BREAKDOWN", 21.0);
-    money(21.0, "Basic Salary", slipRupees(E.basic), "Other Allowances", amtOrNA(E.other));
-    money(21.0, "House Rent Allowance (HRA)", amtOrNA(E.hra), "Additional Earnings / Adjustments", amtOrNA(E.additional));
-    money(21.0, "Penalty", slipRupees(D.penalty), null);
-    money(24.0, "TOTAL DEDUCTIONS", slipRupees(D.total), "GROSS EARNINGS", slipRupees(E.gross), true, GREEN);
-  }
+  money(21.75, "DEDUCTIONS", "AMOUNT (₹)", "EARNINGS", "AMOUNT (₹)", true, GREEN);
+  money(21.0, "Employee Provident Fund (EPF)", slipRupees(D.epf), "Basic Salary", slipRupees(E.basic));
+  money(21.0, "Professional Tax (PT)", slipRupees(D.pt), "House Rent Allowance (HRA)", amtOrNA(E.hra));
+  money(21.0, "Other Deduction (OT)", slipRupees(D.ot), "Other Allowances", amtOrNA(E.other));
+  money(21.0, "Salary to be Paid by College (CS)", slipRupees(D.cs), "Additional Earnings / Adjustments", amtOrNA(E.additional));
+  money(21.0, "Unpaid Leave / Salary Deduction", slipRupees(D.unpaid), null);
+  money(21.0, "Penalty", slipRupees(D.penalty), null);
+  // TOTAL DEDUCTIONS | NET SALARY PAYABLE BY COMPANY
+  const rt = row(33.75);
+  cells.push({ r: rt, c: 0, text: "TOTAL DEDUCTIONS", size: S, bold: true, align: "center" });
+  cells.push({ r: rt, c: 1, cs: 2, text: slipRupees(D.total), size: S, bold: true, align: "center" });
+  cells.push({ r: rt, c: 3, lines: [{ text: "NET SALARY PAYABLE", size: S }, { text: "BY COMPANY", size: S }], bold: true, align: "center" });
+  cells.push({ r: rt, c: 4, cs: 2, text: slipRupees(d.net), size: S, bold: true, align: "center" });
+  const rg = row(30.0);
+  cells.push({ r: rg, c: 0, cs: 4, text: "  Gross Earnings (NET SALARY PAYABLE + Total Deductions)", size: S, bold: true, bg: GREEN });
+  cells.push({ r: rg, c: 4, cs: 2, text: slipRupees(E.gross), size: S, bold: true, bg: GREEN, align: "center" });
 
-  // ── net, words, signatory, footer
-  const rn = row(30.0);
-  cells.push({ r: rn, c: 0, cs: 4, text: "NET SALARY PAYABLE  (Gross Earnings − Total Deductions)", size: S, bold: true });
-  cells.push({ r: rn, c: 4, cs: 2, text: slipRupees(d.net), size: S, bold: true, align: epf ? "center" : "right" });
-  const rw = row(24.0), rw2 = row(15.75);
+  const rw = row(24.0), rw2 = row(24.0);
   cells.push({ r: rw, c: 0, cs: 4, text: "Amount in Words", size: S });
   cells.push({ r: rw, c: 4, cs: 2, rs: 2, text: "Authorised Signatory", size: S, bold: true, align: "center", valign: "bottom" });
   cells.push({ r: rw2, c: 0, cs: 4, text: d.netWords, size: S, italic: true });
-  cells.push({ r: row(27.75), c: 0, cs: 6, text: "This is a computer-generated salary slip based on approved payroll and statutory deduction records.", size: S, italic: true, align: "center", wrap: true });
+  cells.push({ r: row(27.75), c: 0, cs: 6, text: FOOTER, size: S, italic: true, align: "center", wrap: true });
 
-  return { cols: COLS, rows, cells };
+  return { cols: EPF_COLS, rows, cells, logo: fitLogo(EPF_COLS[0], 37.5 + 16.5 * 3) };
+}
+
+/** sheet "GoG TDS salary slip" (A1:D18) — employees without EPF */
+function tdsLayout(d: SlipData): Layout {
+  const e = d.employee;
+  const t = d.tdsSlip ?? { gross: d.earnings.gross, lopPenalty: d.deductions.unpaid + d.deductions.penalty, cs: d.deductions.cs || null, total: d.net + d.deductions.ot + d.deductions.pt, tds: d.deductions.ot, tdsLabel: "TDS", extras: [] };
+  const { rows, cells, row } = grid();
+  const S = 12;
+
+  // ── header: logo (A1:A5) + company lines and title, each line in its own box (B1:D5)
+  const hr = [row(37.5), row(16.5), row(16.5), row(16.5), row(25.5)];
+  cells.push({ r: hr[0], c: 0, rs: 5, logo: true });
+  cells.push({ r: hr[0], c: 1, cs: 3, lines: [{ text: COMPANY.name, size: 14 }, { text: COMPANY.address1, size: 14 }], bold: true, align: "center", valign: "bottom" });
+  cells.push({ r: hr[1], c: 1, cs: 3, text: COMPANY.address2, size: S, bold: true, align: "center", valign: "bottom" });
+  cells.push({ r: hr[2], c: 1, cs: 3, text: COMPANY.cin, size: S, bold: true, align: "center", valign: "bottom" });
+  cells.push({ r: hr[3], c: 1, cs: 3, text: COMPANY.email, size: S, bold: true, align: "center", valign: "bottom" });
+  cells.push({ r: hr[4], c: 1, cs: 3, text: `SALARY SLIP FOR THE MONTH OF ${d.monthTitle}`, size: S, bold: true, align: "center" });
+
+  const info = (l1: string, v1: string, l2: string, v2: string) => {
+    const rr = row(21.0);
+    cells.push({ r: rr, c: 0, text: l1, size: S, align: "center" });
+    cells.push({ r: rr, c: 1, text: v1, size: S, align: "center" });
+    cells.push({ r: rr, c: 2, text: l2, size: S, align: "center" });
+    cells.push({ r: rr, c: 3, text: v2, size: S, align: "center" });
+  };
+  info("Name", e.name, "Employee ID", e.id);
+  info("Designation", na(e.designation), "Date of Joining", na(e.joiningDate));
+  info("PAN No.", na(e.pan), "Payable days", days(d.days.payable));
+
+  const rh = row(21.0);
+  cells.push({ r: rh, c: 0, text: "S No", size: S, bold: true, bg: GREEN, align: "center" });
+  cells.push({ r: rh, c: 1, text: "Salary Structure", size: S, bold: true, bg: GREEN });
+  cells.push({ r: rh, c: 2, cs: 2, text: "Amount", size: S, bold: true, bg: GREEN });
+  let n = 0;
+  const line = (label: string, amount: string, bold = false) => {
+    const rr = row(21.0);
+    cells.push({ r: rr, c: 0, text: String(++n), size: S, align: "center" });
+    cells.push({ r: rr, c: 1, text: label, size: S });
+    cells.push({ r: rr, c: 2, cs: 2, text: amount, size: S, bold, align: "center" });
+  };
+  line("Gross salary", slipRupees(t.gross));
+  line("Total Deductions (LOP, Penalties)", slipRupees(t.lopPenalty));
+  line("Salary to be Paid by College (CS)", t.cs === null ? "N/A" : slipRupees(t.cs));
+  const rt = row(21.0);
+  cells.push({ r: rt, c: 0, size: S, bg: GREEN });
+  cells.push({ r: rt, c: 1, text: "Total Salary", size: S, bold: true, bg: GREEN });
+  cells.push({ r: rt, c: 2, cs: 2, text: slipRupees(t.total), size: S, bold: true, bg: GREEN, align: "center" });
+  line(t.tdsLabel, slipRupees(t.tds), true);
+  for (const x of t.extras) line(x.label, slipRupees(x.amount), true);
+  line("Net Salary Paid", slipRupees(d.net), true);
+
+  const rw = row(43.5), rw2 = row(21.0);
+  cells.push({ r: rw, c: 0, cs: 2, text: "Amount in Words", size: S });
+  cells.push({ r: rw, c: 2, cs: 2, rs: 2, text: "Authorised Signatory", size: S, bold: true, align: "center", valign: "bottom" });
+  cells.push({ r: rw2, c: 0, cs: 2, text: d.netWords, size: S, italic: true });
+  cells.push({ r: row(27.75), c: 0, cs: 4, text: FOOTER, size: S, italic: true, align: "center", wrap: true });
+
+  return { cols: TDS_COLS, rows, cells, logo: fitLogo(TDS_COLS[0], 37.5 + 16.5 * 3 + 25.5) };
+}
+
+function buildLayout(d: SlipData): Layout {
+  return d.template === "EPF" ? epfLayout(d) : tdsLayout(d);
 }
 export const layoutFor = buildLayout;
 
@@ -272,6 +350,40 @@ function place(L: Layout, x0: number, y0: number, k: number): Box[] {
 }
 const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
 
+const LINE = 1.15; // line height (× font size)
+const VPAD = 2.5; // pt above + below wrapped text
+/**
+ * Long values (designation, department, names …) WRAP onto the next line at the same font size, and the row
+ * grows to fit — like Excel's "Wrap text". `measure` returns the text width in pt at the given font size.
+ */
+function autoFitRows(L: Layout, measure: (text: string, size: number, c: Cell) => number): Layout {
+  const rows = [...L.rows];
+  for (const c of L.cells) {
+    if ((c.rs ?? 1) !== 1 || c.logo || !c.text) continue;
+    const size = c.size ?? 12;
+    const w = sum(L.cols.slice(c.c, c.c + (c.cs ?? 1))) - 2 * PAD;
+    const n = wrapLines(c.text, w, (t) => measure(t, size, c)).length;
+    rows[c.r] = Math.max(rows[c.r], n * size * LINE + 2 * VPAD);
+  }
+  return { ...L, rows };
+}
+/** Greedy word wrap; a single word longer than the line is broken by characters. */
+function wrapLines(text: string, maxW: number, width: (t: string) => number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (width(next) <= maxW) { cur = next; continue; }
+    if (cur) out.push(cur);
+    if (width(word) <= maxW) { cur = word; continue; }
+    let piece = "";
+    for (const ch of word) { if (width(piece + ch) > maxW && piece) { out.push(piece); piece = ch; } else piece += ch; }
+    cur = piece;
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
+}
+
 /* ───────────────────────── PDF renderer ───────────────────────── */
 
 const PAGE = { w: 841.89, h: 595.28, ml: 0.3747728649303453 * 72, mr: 0, mt: 0.20853603490646475 * 72, mb: 0.24984857662023022 * 72 };
@@ -281,7 +393,14 @@ const LINE_W = 0.5;
 const ASC = 0.905, DESC = 0.212;
 
 export function renderSlipPdf(d: SlipData): Buffer {
-  const L = buildLayout(d);
+  const doc = new jsPDF({ unit: "pt", format: "a4", orientation: "landscape", compress: true });
+  doc.addFileToVFS("ga-r.ttf", SANS_REGULAR); doc.addFont("ga-r.ttf", "GArial", "normal");
+  doc.addFileToVFS("ga-b.ttf", SANS_BOLD); doc.addFont("ga-b.ttf", "GArial", "bold");
+  doc.addFileToVFS("ga-i.ttf", SANS_ITALIC); doc.addFont("ga-i.ttf", "GArial", "italic");
+  const font = (c: Cell) => doc.setFont("GArial", c.bold ? "bold" : c.italic ? "italic" : "normal");
+  const measure = (t: string, size: number, c: Cell) => { font(c); doc.setFontSize(size); return doc.getTextWidth(t); };
+
+  const L = autoFitRows(buildLayout(d), measure);
   checkLayout(L);
   const W = sum(L.cols), H = sum(L.rows);
   // Excel "fit to 1 page": shrink only when needed, centred horizontally
@@ -289,38 +408,33 @@ export function renderSlipPdf(d: SlipData): Buffer {
   const x0 = PAGE.ml + (PAGE.w - PAGE.ml - PAGE.mr - W * k) / 2;
   const y0 = PAGE.mt;
 
-  const doc = new jsPDF({ unit: "pt", format: "a4", orientation: "landscape", compress: true });
-  doc.addFileToVFS("ga-r.ttf", SANS_REGULAR); doc.addFont("ga-r.ttf", "GArial", "normal");
-  doc.addFileToVFS("ga-b.ttf", SANS_BOLD); doc.addFont("ga-b.ttf", "GArial", "bold");
-  doc.addFileToVFS("ga-i.ttf", SANS_ITALIC); doc.addFont("ga-i.ttf", "GArial", "italic");
   doc.setLineWidth(LINE_W * k);
   doc.setDrawColor(0, 0, 0);
-  const font = (c: Cell) => doc.setFont("GArial", c.bold ? "bold" : c.italic ? "italic" : "normal");
 
   const boxes = place(L, x0, y0, k);
   // fills first, then text, then borders (so lines are never covered)
   for (const b of boxes) if (b.cell.bg) { doc.setFillColor(b.cell.bg); doc.rect(b.x, b.y, b.w, b.h, "F"); }
   for (const b of boxes) {
     const c = b.cell;
-    if (c.logo) { doc.addImage(`data:image/jpeg;base64,${LOGO_JPEG}`, "JPEG", b.x + LOGO.x * k, b.y + LOGO.y * k, LOGO.w * k, LOGO.h * k); continue; }
+    if (c.logo) { const G = L.logo; doc.addImage(`data:image/jpeg;base64,${LOGO_JPEG}`, "JPEG", b.x + G.x * k, b.y + G.y * k, G.w * k, G.h * k); continue; }
     const lines = c.lines ?? (c.text ? [{ text: c.text, size: c.size ?? 12 }] : []);
     if (!lines.length) continue;
     font(c); doc.setTextColor(0, 0, 0);
     const maxW = b.w - 2 * PAD * k;
-    // wrap (footer) or shrink-to-fit (long names) — never overflow the cell
+    // single-line text WRAPS at the same size (the row was already grown by autoFitRows);
+    // the 2-line company header keeps its lines and only shrinks if a line could not fit
     let laid: { text: string; size: number }[] = [];
     for (const ln of lines) {
       let size = ln.size * k;
       doc.setFontSize(size);
-      if (c.wrap) {
-        for (const t of doc.splitTextToSize(ln.text, maxW) as string[]) laid.push({ text: t, size });
+      if (!c.lines) {
+        for (const t of wrapLines(ln.text, maxW, (x) => doc.getTextWidth(x))) laid.push({ text: t, size });
         continue;
       }
       while (doc.getTextWidth(ln.text) > maxW && size > ln.size * k * 0.6) { size -= 0.2; doc.setFontSize(size); }
       laid.push({ text: ln.text, size });
     }
-    if (c.wrap && laid.length * laid[0].size * 1.15 > b.h) laid = laid.slice(0, Math.max(1, Math.floor(b.h / (laid[0].size * 1.15))));
-    const lineH = (s: number) => s * 1.15;
+    const lineH = (s: number) => s * LINE;
     const blockH = sum(laid.map((l) => lineH(l.size)));
     const va = c.valign ?? "middle";
     let y = va === "bottom" ? b.y + b.h - blockH - 1.2 * k : va === "top" ? b.y + 1.2 * k : b.y + (b.h - blockH) / 2;
@@ -371,10 +485,11 @@ export function renderSlipHtml(d: SlipData, logoSrc: string, targetWidth = 900):
         "font-family:Arial,Helvetica,'Liberation Sans',sans-serif", "color:#000000",
         `font-size:${px(c.size ?? 12)}px`, `font-weight:${c.bold ? "bold" : "normal"}`, `font-style:${c.italic ? "italic" : "normal"}`,
         `text-align:${c.align ?? "left"}`, `vertical-align:${c.valign ?? "middle"}`,
-        `padding:0 ${px(PAD)}px`, c.wrap ? "white-space:normal" : "white-space:nowrap", "overflow:hidden", "line-height:1.15",
+        `padding:${px(VPAD)}px ${px(PAD)}px`, c.lines ? "white-space:nowrap" : "white-space:normal;word-wrap:break-word;overflow-wrap:anywhere", "line-height:1.15",
       ].join(";");
       if (c.logo) {
-        return `<td${attrs} style="${style};vertical-align:top;padding:${px(LOGO.y)}px 0 0 ${px(LOGO.x)}px;height:${px(cellH)}px"><img src="${logoSrc}" width="${Math.round(px(LOGO.w))}" height="${Math.round(px(LOGO.h))}" alt="Geeks of Gurukul" style="display:block;border:0;width:${px(LOGO.w)}px;height:${px(LOGO.h)}px;"></td>`;
+        const G = L.logo;
+        return `<td${attrs} style="${style};vertical-align:top;padding:${px(G.y)}px 0 0 ${px(G.x)}px;height:${px(cellH)}px"><img src="${logoSrc}" width="${Math.round(px(G.w))}" height="${Math.round(px(G.h))}" alt="Geeks of Gurukul" style="display:block;border:0;width:${px(G.w)}px;height:${px(G.h)}px;"></td>`;
       }
       const body = c.lines
         ? c.lines.map((l) => `<div style="font-size:${px(l.size)}px;line-height:1.15">${esc(l.text)}</div>`).join("")

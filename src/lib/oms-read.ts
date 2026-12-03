@@ -284,16 +284,15 @@ async function fullAttireFor(ids: string[], month: string): Promise<Map<string, 
 
 /**
  * Extra OMS details printed on the salary slip (server-only; never returned by any list API).
- * Bank account number is masked to the last 4 digits.
+ * Statutory + bank details come from statutory.ts (FMS first, then OMS).
  */
 export async function getEmployeePayslipDetails(employeeId: string) {
   await connectDB();
   const e = await OmsEmployee.findOne({ id: employeeId, isRemoved: { $in: [true, false, null] } })
-    .select("id name designation current_designation_at_gog dept location joiningDate bankName bank_name accountNumber bank_account_number panNumber")
+    .select("id name designation current_designation_at_gog dept location joiningDate")
     .lean();
   if (!e) return null;
   const loc = e.location ? await OmsLocation.findOne({ id: e.location }).select("name shortName").lean() : null;
-  const acct = String(e.accountNumber || e.bank_account_number || "").replace(/\s+/g, "");
   return {
     id: String(e.id ?? employeeId),
     name: String(e.name ?? ""),
@@ -301,8 +300,5 @@ export async function getEmployeePayslipDetails(employeeId: string) {
     department: String(e.dept ?? ""),
     location: String(loc?.name || loc?.shortName || e.location || ""),
     joiningDate: e.joiningDate ? String(e.joiningDate).slice(0, 10) : "",
-    bankName: String(e.bankName || e.bank_name || ""),
-    bankAccount: acct ? `${"X".repeat(Math.max(0, Math.min(8, acct.length - 4)))}${acct.slice(-4)}` : "",
-    pan: String(e.panNumber ?? "").toUpperCase(),
   };
 }

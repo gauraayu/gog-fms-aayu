@@ -111,7 +111,7 @@ export default function ChallansPage() {
               <Field label="Reference no."><Input name="referenceNumber" defaultValue={edit.referenceNumber} /></Field>
               <Field label="Payment date"><Input type="date" name="paymentDate" defaultValue={edit.paymentDate} /></Field>
             </div>
-            <Field label="Replace document (optional — old version is kept)"><FileInput name="file" accept="application/pdf,image/png,image/jpeg" /></Field>
+            <Field label="Replace document" hint="Optional — the old version is kept."><FileInput name="file" accept="application/pdf,image/png,image/jpeg" /></Field>
             <Field label="Reason (audited)"><Textarea name="reason" required minLength={5} /></Field>
             <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEdit(null)}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div>
           </form>

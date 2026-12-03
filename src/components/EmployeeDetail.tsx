@@ -18,6 +18,7 @@ interface Detail {
   adjustments: { _id: string; field: string; originalValue: number; updatedValue: number; reason: string; modifiedByName?: string; modifiedBy: string; modifiedByRole?: string; createdAt: string }[];
   calc: SalaryCalc | null;
   structure: unknown;
+  statutory?: { pan: string; uan: string; pfAccountNo: string; esiNumber: string; pran: string; taxRegime: string; bankName: string; bankAccount: string; ifsc: string; source: Record<string, "FMS" | "OMS"> } | null;
   flags: string[];
 }
 
@@ -128,6 +129,26 @@ export function EmployeeDetail({ employeeId, month, onClose, onChanged }: { empl
               <Stat label="Net Pay" value={c ? formatINR(c.netPay) : "No structure"} />
             </div>
           )}
+          {tab === "summary" && d.statutory && (() => {
+            const s = d.statutory;
+            const rows: [string, string, string][] = [
+              ["PAN", s.pan, "pan"], ["UAN", s.uan, "uan"], ["PF Account No.", s.pfAccountNo, "pfAccountNo"], ["ESI Number", s.esiNumber, "esiNumber"],
+              ["PRAN", s.pran, "pran"], ["Tax Regime", s.taxRegime, "taxRegime"], ["Bank Name", s.bankName, "bankName"], ["Account No.", s.bankAccount, "bankAccount"], ["IFSC", s.ifsc, "ifsc"],
+            ];
+            return (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-widest text-zinc-500 mb-2">Statutory &amp; bank details — used on the salary slip (FMS value first, else OMS)</div>
+                <div className="grid sm:grid-cols-3 gap-x-6 gap-y-1">
+                  {rows.map(([l, v, k]) => (
+                    <div key={l} className="flex justify-between gap-2 text-[12px]">
+                      <span className="text-zinc-500">{l}</span>
+                      <span className="tabular-nums text-zinc-200 truncate">{v || <span className="text-zinc-600">N/A</span>}{v && s.source[k] ? <span className="ml-1 text-[9px] text-zinc-500">{s.source[k]}</span> : null}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {tab === "days" && a && (
             <Table head={<tr><th className={th}>Date</th><th className={th}>Payable Status</th><th className={th}>Attendance</th><th className={th}>Leave</th><th className={th}>Payable</th><th className={th}>LOP</th><th className={th}>Reason (as in OMS)</th></tr>}>

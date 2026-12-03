@@ -5,6 +5,7 @@ import { computeForEmployees } from "@/lib/payroll-service";
 import { getPolicy } from "@/lib/settings";
 import { currentMonthIST, MONTH_RE } from "@/lib/dates";
 import { FmsAdjustment, FmsSalaryStructure } from "@/models/fms";
+import { maskAccount } from "@/lib/statutory";
 
 export const GET = handle(async (req: Request, ctx: { params: Promise<{ id: string }> }) => {
   const user = await requireUser("employees.view");
@@ -35,6 +36,8 @@ export const GET = handle(async (req: Request, ctx: { params: Promise<{ id: stri
     structure: showSalary ? r.structure : null,
     structures,
     calc: showSalary ? r.calc : null,
+    // single-employee view only (never in list APIs); bank account masked on screen
+    statutory: showSalary ? { ...r.statutory, bankAccount: maskAccount(r.statutory.bankAccount) } : null,
     flags: r.flags,
     policy: { divisorMode: policy.divisorMode, fixedDivisor: policy.fixedDivisor, confirmed: policy.confirmed },
   });

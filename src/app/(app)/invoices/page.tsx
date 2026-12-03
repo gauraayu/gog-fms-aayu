@@ -145,7 +145,7 @@ export default function InvoicesPage() {
             <Field label="Amount ₹ (pre-tax)"><Input type="number" step="0.01" min={0} name="amount" required /></Field>
             <Field label="Tax amount ₹"><Input type="number" step="0.01" min={0} name="taxAmount" defaultValue={0} /></Field>
           </div>
-          <Field label="Invoice document (PDF/PNG/JPG, ≤10 MB)"><FileInput name="file" accept="application/pdf,image/png,image/jpeg" /></Field>
+          <Field label="Invoice document" hint="PDF, PNG or JPG — up to 10 MB."><FileInput name="file" accept="application/pdf,image/png,image/jpeg" /></Field>
           <Field label="Notes"><Input name="notes" /></Field>
           <datalist id="clients">{data?.clients.map((c) => <option key={c} value={c} />)}</datalist>
           <datalist id="locs">{data?.locations.map((c) => <option key={c} value={c} />)}</datalist>
@@ -157,7 +157,7 @@ export default function InvoicesPage() {
         {edit && (
           <form onSubmit={submitEdit} className="space-y-3">
             <Field label="Status"><Select name="status" defaultValue={edit.status}>{STATUSES.filter((s) => s !== "Overdue").map((s) => <option key={s}>{s}</option>)}</Select></Field>
-            <Field label={`Amount received ₹ (total ${formatINR(edit.totalAmount)})`}><Input type="number" step="0.01" min={0} name="amountReceived" defaultValue={edit.amountReceived / 100} /></Field>
+            <Field label="Amount received ₹" hint={`Invoice total ${formatINR(edit.totalAmount)}`}><Input type="number" step="0.01" min={0} name="amountReceived" defaultValue={edit.amountReceived / 100} /></Field>
             <Field label="Reason (audited)"><Textarea name="reason" required minLength={5} /></Field>
             <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEdit(null)}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div>
           </form>
