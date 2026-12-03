@@ -32,7 +32,8 @@ export interface SlipData {
     pan: string; uan: string; bankAccount: string; pfAccountNo: string; esiNumber: string; pran: string; taxRegime: string;
   };
   days: { payable: number; paidLeave: number };
-  /** EPF slip: full monthly amounts. With a college share, basic/hra/other are the COMPANY part and cs the college part. */
+  /** EPF slip: full monthly amounts of the COMPANY part (basic/hra/other/additional → gross);
+   *  cs = what the college pays this month (shown under EARNINGS for information, not part of gross / net). */
   earnings: { basic: number; hra: number; other: number; additional: number; cs?: number; gross: number }; // paise
   /** ot = other deductions + TDS (the EPF design has no separate TDS line) */
   deductions: { epf: number; pt: number; ot: number; cs: number; unpaid: number; penalty: number; total: number }; // paise
@@ -41,19 +42,18 @@ export interface SlipData {
     gross: number; lopPenalty: number; cs: number | null; total: number;
     tds: number; tdsLabel: string; extras: { label: string; amount: number }[];
   };
-  /** EPF slip: what the employee receives in total (company + college). TDS slip: paid by the company. */
+  /** net salary payable by the company */
   net: number; // paise
-  /** EPF slip with a college share: the two parts of `net` */
-  netSplit?: { company: number; college: number };
   netWords: string;
   generatedAt: string;
 }
 
 /**
  * Money printed on the slip, from the payroll calculation (paise). The printed numbers always add up.
- *   EPF slip:  EARNINGS = company part (Basic/HRA/Other/Additional) + college part (CS) = Gross (full month)
- *              Gross − (EPF + PT + OT + Penalty + Unpaid) = NET SALARY PAYABLE = company net + college share
- *              (Unpaid = LOP of both parts; rounding goes into "Unpaid")
+ *   EPF slip:  Gross = company part only (Basic/HRA/Other/Additional, full month)
+ *              Gross − (EPF + PT + OT + Penalty + Unpaid) = NET SALARY PAYABLE BY COMPANY
+ *              (Unpaid = LOP of the company part; rounding goes into "Unpaid")
+ *              "Salary to be Paid by College (CS)" under EARNINGS = what the college pays this month (information)
  *   TDS slip:  Gross − (LOP + Penalties) − CS = Total Salary;  Total − TDS (− PT − Other) = Net
  * Template: "EPF" when EPF applies to the employee (or any EPF was deducted), otherwise "TDS".
  */
@@ -64,7 +64,7 @@ export function slipMoney(c: {
   deductions: { epf: number; pt: number; tds: number; other: number; college?: number; lop?: number; penalties?: number };
   epfApplicable?: boolean; adjustedPayable?: number; tdsMode?: string;
   college?: { configured: number; payable: number };
-}): { template: SlipTemplate; earnings: SlipData["earnings"]; deductions: SlipData["deductions"]; net: number; netSplit?: SlipData["netSplit"]; tdsSlip?: SlipData["tdsSlip"] } {
+}): { template: SlipTemplate; earnings: SlipData["earnings"]; deductions: SlipData["deductions"]; net: number; tdsSlip?: SlipData["tdsSlip"] } {
   const d = c.deductions;
   const cs = d.college ?? 0;
   const ot = d.other + d.tds;
@@ -79,17 +79,16 @@ export function slipMoney(c: {
     let rest = csFull;
     const take = (v: number) => { const t = Math.min(v, rest); rest -= t; return v - t; };
     const basic = take(f.basic), hra = take(f.hra), other = take(f.otherAllowances);
-    const net = c.netPay + cs; // company net + college share actually payable this month
-    let gross = c.grossEarnings, add = additional;
+    const net = c.netPay; // paid by the company
+    let gross = c.grossEarnings - csFull, add = additional; // company part of the month's salary
     let total = gross - net;
     let unpaid = total - (d.epf + d.pt + ot + penalty);
     if (unpaid < 0) { add -= unpaid; gross -= unpaid; total -= unpaid; unpaid = 0; } // net rounded up → shown as an adjustment
     return {
       template,
-      earnings: { basic, hra, other, additional: add, cs: csFull, gross },
+      earnings: { basic, hra, other, additional: add, cs, gross },
       deductions: { epf: d.epf, pt: d.pt, ot, cs, unpaid, penalty, total },
       net,
-      ...(csFull > 0 ? { netSplit: { company: c.netPay, college: cs } } : {}),
     };
   }
   const base = {
@@ -262,24 +261,19 @@ function epfLayout(d: SlipData): Layout {
   info("Payable Days", days(d.days.payable), "Paid Leave Days", days(d.days.paidLeave), { boldVal: false, l1Align: "center" });
 
   const E = d.earnings, D = d.deductions;
-  const hasCollege = (E.cs ?? 0) > 0;
+  const hasCollege = (E.cs ?? 0) > 0 || D.cs > 0;
   money(21.75, "DEDUCTIONS", "AMOUNT (₹)", "EARNINGS", "AMOUNT (₹)", true, GREEN);
   money(21.0, "Employee Provident Fund (EPF)", slipRupees(D.epf), hasCollege ? "Basic Salary (Company)" : "Basic Salary", slipRupees(E.basic));
   money(21.0, "Professional Tax (PT)", slipRupees(D.pt), "House Rent Allowance (HRA)", amtOrNA(E.hra));
   money(21.0, "Other Deduction (OT)", slipRupees(D.ot), "Other Allowances", amtOrNA(E.other));
   money(21.0, "Penalty", slipRupees(D.penalty), "Additional Earnings / Adjustments", amtOrNA(E.additional));
   money(21.0, "Unpaid Leave / Salary Deduction", slipRupees(D.unpaid), "Salary to be Paid by College (CS)", slipRupees(E.cs ?? 0));
-  // TOTAL DEDUCTIONS | NET SALARY PAYABLE (company + college when there is a college share)
+  // TOTAL DEDUCTIONS | NET SALARY PAYABLE BY COMPANY
   const rt = row(33.75);
   cells.push({ r: rt, c: 0, text: "TOTAL DEDUCTIONS", size: S, bold: true, align: "center" });
   cells.push({ r: rt, c: 1, cs: 2, text: slipRupees(D.total), size: S, bold: true, align: "center" });
-  if (d.netSplit) {
-    cells.push({ r: rt, c: 3, lines: [{ text: "NET SALARY PAYABLE", size: S }, { text: "(Company + College)", size: 10 }], bold: true, align: "center" });
-    cells.push({ r: rt, c: 4, cs: 2, lines: [{ text: slipRupees(d.net), size: S }, { text: `${slipRupees(d.netSplit.company)} + ${slipRupees(d.netSplit.college)}`, size: 10 }], bold: true, align: "center" });
-  } else {
-    cells.push({ r: rt, c: 3, lines: [{ text: "NET SALARY PAYABLE", size: S }, { text: "BY COMPANY", size: S }], bold: true, align: "center" });
-    cells.push({ r: rt, c: 4, cs: 2, text: slipRupees(d.net), size: S, bold: true, align: "center" });
-  }
+  cells.push({ r: rt, c: 3, lines: [{ text: "NET SALARY PAYABLE", size: S }, { text: "BY COMPANY", size: S }], bold: true, align: "center" });
+  cells.push({ r: rt, c: 4, cs: 2, text: slipRupees(d.net), size: S, bold: true, align: "center" });
   const rg = row(30.0);
   cells.push({ r: rg, c: 0, cs: 4, text: "  Gross Earnings (NET SALARY PAYABLE + Total Deductions)", size: S, bold: true, bg: GREEN });
   cells.push({ r: rg, c: 4, cs: 2, text: slipRupees(E.gross), size: S, bold: true, bg: GREEN, align: "center" });

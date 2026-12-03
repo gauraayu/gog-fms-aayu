@@ -59,7 +59,6 @@ export async function buildSlipData(entry: any, month: string): Promise<SlipData
     earnings: money.earnings,
     deductions: money.deductions,
     ...(money.tdsSlip ? { tdsSlip: money.tdsSlip } : {}),
-    ...(money.netSplit ? { netSplit: money.netSplit } : {}),
     net: money.net,
     netWords: amountInWords(money.net),
     generatedAt: new Date().toISOString(),
