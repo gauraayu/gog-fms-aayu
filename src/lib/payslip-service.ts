@@ -59,6 +59,7 @@ export async function buildSlipData(entry: any, month: string): Promise<SlipData
     earnings: money.earnings,
     deductions: money.deductions,
     ...(money.tdsSlip ? { tdsSlip: money.tdsSlip } : {}),
+    ...(money.netSplit ? { netSplit: money.netSplit } : {}),
     net: money.net,
     netWords: amountInWords(money.net),
     generatedAt: new Date().toISOString(),
@@ -136,6 +137,9 @@ export async function buildPayslipEmail(employeeId: string, month: string) {
  * Send one payslip email — ONLY when a user clicks Send (no automatic sending). Duplicate-safe: one fms_email_logs doc per payslip:<emp>:<month>;
  * a Sent log is never re-sent unless `resend` is explicitly requested (manual, audited).
  */
+/** After this long a payslip email stuck in "Sending" (server restart / crash mid-send) may be sent again. */
+const SENDING_STALE_MS = 5 * 60 * 1000;
+
 export async function sendPayslipEmail(
   employeeId: string,
   month: string,
@@ -148,14 +152,21 @@ export async function sendPayslipEmail(
   // Atomic claim: only one sender can move the log into "Sending".
   await FmsEmailLog.updateOne(
     { key },
-    { $setOnInsert: { key, kind: "PAYSLIP", employeeId, month, to, subject, status: "Queued", trigger: opts.trigger } },
-    { upsert: true },
+    { $setOnInsert: { key, kind: "PAYSLIP", employeeId, month, to, subject, status: "Queued", trigger: opts.trigger, createdAt: new Date(), updatedAt: new Date() } },
+    // timestamps off: this no-op must not refresh updatedAt, or a stuck "Sending" would never look stale
+    { upsert: true, timestamps: false },
   );
-  const claimFilter: Record<string, unknown> = { key, status: opts.resend ? { $in: ["Queued", "Failed", "Sent"] } : { $in: ["Queued", "Failed"] } };
+  // A "Sending" claim older than SENDING_STALE_MS was left behind by a crash / restart mid-send → it can be claimed again.
+  const stale = { status: "Sending", updatedAt: { $lt: new Date(Date.now() - SENDING_STALE_MS) } };
+  const claimFilter: Record<string, unknown> = {
+    key,
+    $or: [{ status: { $in: opts.resend ? ["Queued", "Failed", "Sent"] : ["Queued", "Failed"] } }, stale],
+  };
   const claimed = await FmsEmailLog.findOneAndUpdate(claimFilter, { $set: { status: "Sending", to, trigger: opts.trigger } }, { new: true });
   if (!claimed) {
     const cur = await FmsEmailLog.findOne({ key }).lean();
-    return { status: cur?.status === "Sent" ? "AlreadySent" : "InProgress" };
+    if (cur?.status === "Sent") return { status: "AlreadySent" };
+    return { status: "InProgress", error: "This payslip email is already being sent — wait a few minutes, refresh, and try again if it did not arrive" };
   }
 
   const attempt = { at: new Date(), ok: false, error: "", messageId: "", by: opts.actor?.employeeId ?? "SCHEDULER" };
